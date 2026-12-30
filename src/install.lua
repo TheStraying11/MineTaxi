@@ -5,9 +5,7 @@ local program = root .. "/" .. role .. ".lua"
 local command = role == "host" and "minetaxi-host" or "minetaxi"
 local startup = "/startup/" .. command .. ".lua"
 
-local dependencyURLs = {
-    ["ccCrypt.lua"] = "https://raw.githubusercontent.com/TheStraying11/ccCrypt/215ccfdedef9e28c2fda300274d345e2c20485ca/ccCrypt.lua",
-}
+local dependencyURLs = {}
 if role == "client" then
     dependencyURLs["obsi.lua"] =
         "https://github.com/simadude/obsi2/releases/download/v2.2.0/obsi-minified.lua"
@@ -58,6 +56,22 @@ local ok, reason = pcall(function()
     end
     for name, contents in pairs(files) do
         writeFile(stage .. "/" .. name, contents)
+    end
+    for _, name in ipairs({"ccCrypt.lua", "chacha.lua", "sha256.lua"}) do
+        local path = stage .. "/" .. name
+        if fs.exists(path) then fs.delete(path) end
+    end
+    local configPath = stage .. "/credentials.json"
+    if fs.exists(configPath) then
+        local file = assert(fs.open(configPath, "r"))
+        local contents = file.readAll()
+        file.close()
+        local config = textutils.unserialiseJSON(contents)
+        assert(type(config) == "table", "Invalid MineTaxi credentials.json.")
+        if config.key ~= nil then
+            config.key = nil
+            writeFile(configPath, textutils.serialiseJSON(config))
+        end
     end
     if oldInstall then fs.move(root, backup) end
     fs.move(stage, root)

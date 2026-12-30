@@ -26,7 +26,7 @@ The installers create their own entries in `/startup`. The host opens a listener
 
 ## Drone station
 
-Place a wireless modem on the **back**, a dispenser on the **top**, and a Drone Interface on the **right** of the host computer. Connect a Player Detector and an Environment Detector, either directly or over the wired peripheral network. The Drone Interface must support the `suicide` action, which turns the drone back into an item at the station.
+Place a wireless modem on the **back**, a dispenser on the **top**, and a Drone Interface on the **right** of the host computer. Connect a Player Detector and an Environment Detector, either directly or over the wired peripheral network. The Drone Interface must support the `teleport` and `suicide` actions. The latter turns the drone back into an item at the station.
 
 In the PneumaticCraft Programmer, open the import menu and paste the JSON below from your clipboard. Write the program to a charged drone, then load it into the dispenser. The two Coordinate Operator widgets calculate `P1` and `P2` from `$drone_pos` using offsets of `[3, 3, 3]` and `[-3, -3, -3]`. Keep the Drone Interface inside that box around the launch position so the Computer Control widget can find it. The program uses those variables for the area at runtime.
 
@@ -145,7 +145,7 @@ Run `minetaxi`, then open the player dropdown and select a player.
 | **Teleport to me** | Selected player | The account used during setup |
 | **Teleport to them** | The account used during setup | Selected player |
 
-MineTaxi verifies the relevant dimensions before dispensing. The teleport shortcuts use the drone's teleport action when pressure and the destination permit it, with ordinary flight as a fallback.
+MineTaxi verifies the relevant dimensions before dispensing. Every ride uses PneumaticCraft's teleport action for pickup, drop-off, and the return to station. The drone uses local movement to mount the rider. Each jump costs 10,000 mL of compressed air, so budget up to 30,000 mL for a trip with three jumps. Keep target blocks clear and their chunks loaded. MineTaxi reports a failed jump and attempts to teleport the drone home.
 
 If a drone stays connected after an interrupted trip, `minetaxi-host recover` tries to return it. After you recover a disconnected drone manually, use `minetaxi-host reset confirmed` to clear the station for another launch.
 

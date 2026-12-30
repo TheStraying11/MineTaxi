@@ -141,7 +141,7 @@ local function filterPlayer(username)
     drone.addBlacklistText("!@player")
 end
 
-local function act(action, point, radius, timeout)
+local function act(action, point, radius, timeout, reached)
     assert(drone.isConnectedToDrone(), "The drone disconnected.")
     drone.clearArea()
     if radius then
@@ -154,6 +154,7 @@ local function act(action, point, radius, timeout)
     sleep(0.2)
     local done = waitFor(timeout, function()
         assert(drone.isConnectedToDrone(), "The drone disconnected.")
+        if reached then return reached() end
         return drone.isActionDone()
     end)
     if not done then drone.abortAction() end
@@ -165,9 +166,25 @@ local function near(a, b, horizontal, vertical)
         and math.abs(a.z - b.z) <= horizontal and math.abs(a.y - b.y) <= vertical
 end
 
-local function flyTo(point, stage)
-    assert(act("goto", point, nil, 90) and near(droneBlock(), point, 0, 0),
-        "The drone could not reach " .. stage .. ".")
+local function requireAirFor(jumps)
+    if jumps == 0 then return end
+    -- PneumaticCraft deducts 10,000 mL per teleport.
+    local ok, upgrades = pcall(drone.getUpgrades, "volume")
+    local volume = 12000
+    if ok and type(upgrades) == "number" and upgrades > 0 then volume = math.floor(volume * 2 * math.sqrt(upgrades)) end
+    local air = drone.getDronePressure() * volume
+    assert(air >= jumps * 10000, "Insufficient air for the planned teleports. Recharge the drone.")
+end
+
+local function teleportTo(point, stage, home)
+    local function arrived()
+        return near(droneBlock(), point, 0, 0)
+    end
+    if arrived() then return end
+    local returnJump = home and not near(point, home, 0, 0)
+    requireAirFor(returnJump and 2 or 1)
+    assert(act("teleport", point, nil, 20, arrived),
+        "The drone could not teleport to " .. stage .. ". Check that the target block is clear and loaded.")
 end
 
 local function clearFlight()
@@ -177,7 +194,7 @@ end
 
 local function returnHome(home, rider)
     drone.abortAction()
-    flyTo(home, "the station")
+    teleportTo(home, "the station")
     if rider then
         filterPlayer(rider)
         assert(act("entity_export", home, nil, 12), "The drone could not release its passenger.")
@@ -261,40 +278,37 @@ local function dispatch(request, update)
     local held = false
     local delivered, failure = pcall(function()
         filterPlayer(rider)
-        local position
         for attempt = 1, 2 do
-            position = assert(sameDimension(rider))
-            local point = playerBlock(position, 0)
-            if act("entity_import", point, 2, 35) and near(assert(sameDimension(rider)), droneBlock(), 2, 3) then
-                held = true
-                break
+            local position = assert(sameDimension(rider))
+            if not near(position, droneBlock(), 1, 2) then
+                update("Teleporting to " .. rider .. "'s pickup point.")
+                teleportTo(playerBlock(position, 1), "the pickup point", home)
+                position = assert(sameDimension(rider))
+            end
+            if near(position, droneBlock(), 2, 3) then
+                local dropOff = assert(destinationFor(request))
+                local dropOffJumps = near(droneBlock(), dropOff, 0, 0) and 0 or 1
+                local homeJumps = near(dropOff, home, 0, 0) and 0 or 1
+                requireAirFor(dropOffJumps + homeJumps)
+                local point = playerBlock(position, 0)
+                if act("entity_import", point, 2, 35) and near(assert(sameDimension(rider)), droneBlock(), 2, 3) then
+                    held = true
+                    break
+                end
             end
         end
         assert(held, "The drone could not pick you up. Stay in its pickup area.")
         local destination = assert(destinationFor(request))
-        if request.destinationPlayer then
-            local teleported = false
-            -- A base drone holds 12,000 mL per bar. Teleporting spends 10,000 mL.
-            -- Retain pressure for the return leg.
-            if drone.getDronePressure() >= 1.5 then
-                update("Rider picked up. Attempting teleport.")
-                local ok, moved = pcall(act, "teleport", destination, nil, 15)
-                teleported = ok and moved and near(droneBlock(), destination, 0, 0)
-            end
-            if not teleported then
-                update("Teleport unavailable. Flying to the destination.")
-                flyTo(destination, "the destination")
-            end
-        else
-            update("Rider picked up. Flying to the destination.")
-            flyTo(destination, "the destination")
-        end
-        assert(near(assert(sameDimension(rider)), droneBlock(), 2, 3), "The rider did not reach the destination.")
+        update("Rider picked up. Teleporting to the destination.")
+        teleportTo(destination, "the destination", home)
+        assert(waitFor(3, function()
+            return near(sameDimension(rider), droneBlock(), 2, 3)
+        end), "The rider did not reach the destination.")
         assert(act("entity_export", destination, nil, 12), "The drone could not release you.")
         held = false
     end)
-    update(delivered and "Drop-off reached. Drone returning to the station."
-        or "Trip interrupted. Drone attempting to return to the station.")
+    update(delivered and "Drop-off reached. Teleporting the drone back to the station."
+        or "Trip interrupted. Attempting to teleport the drone back to the station.")
     returnHome(home, held and rider or nil)
     if not delivered then error(failure, 0) end
 end

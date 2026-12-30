@@ -30,6 +30,25 @@ local function writeFile(path, contents)
     file.close()
 end
 
+local function checkExisting(path)
+    local message = "This installer cannot replace an encrypted MineTaxi installation."
+    for _, name in ipairs({"key.json", "ccCrypt.lua", "chacha.lua", "sha256.lua"}) do
+        assert(not fs.exists(path .. "/" .. name), message)
+    end
+    local configPath = path .. "/credentials.json"
+    if fs.exists(configPath) then
+        local file = assert(fs.open(configPath, "r"))
+        local contents = file.readAll()
+        file.close()
+        local config = textutils.unserialiseJSON(contents)
+        assert(type(config) == "table", "Invalid MineTaxi credentials.json.")
+        assert(config.key == nil, message)
+    end
+end
+
+checkExisting("/drone-pickup")
+checkExisting(root)
+checkExisting(backup)
 if fs.exists(backup) and not fs.exists(root) then
     fs.move(backup, root)
 end
@@ -57,22 +76,6 @@ local ok, reason = pcall(function()
     for name, contents in pairs(files) do
         writeFile(stage .. "/" .. name, contents)
     end
-    for _, name in ipairs({"ccCrypt.lua", "chacha.lua", "sha256.lua"}) do
-        local path = stage .. "/" .. name
-        if fs.exists(path) then fs.delete(path) end
-    end
-    local configPath = stage .. "/credentials.json"
-    if fs.exists(configPath) then
-        local file = assert(fs.open(configPath, "r"))
-        local contents = file.readAll()
-        file.close()
-        local config = textutils.unserialiseJSON(contents)
-        assert(type(config) == "table", "Invalid MineTaxi credentials.json.")
-        if config.key ~= nil then
-            config.key = nil
-            writeFile(configPath, textutils.serialiseJSON(config))
-        end
-    end
     if oldInstall then fs.move(root, backup) end
     fs.move(stage, root)
 end)
@@ -89,7 +92,7 @@ if autoStart then
     local entry = ('shell.setAlias(%q, %q)\n'):format(command, program)
     if role == "host" then
         entry = entry .. [[
-if fs.exists("/minetaxi/credentials.json") and not _G.mineTaxiRunning then
+if not _G.mineTaxiRunning then
     if shell.openTab then
         shell.openTab("/minetaxi/host.lua", "serve")
     else
@@ -104,8 +107,8 @@ else
 end
 
 shell.setAlias(command, program)
-if not fs.exists(root .. "/credentials.json") and not shell.execute(program, "setup") then
-    print("Resume pairing with " .. command .. " setup.")
+if role == "client" and not fs.exists(root .. "/credentials.json") and not shell.execute(program, "setup") then
+    print("Resume setup with minetaxi setup.")
     return
 end
 if role == "host" and autoStart then shell.execute(startup) end

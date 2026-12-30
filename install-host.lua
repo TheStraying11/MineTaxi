@@ -33,7 +33,10 @@ local droneName = "MineTaxi"
 local launchFlag = common.path .. "launch.pending"
 local flightFile = common.path .. "flight.json"
 local mode, x, y, z = ...
-if mode == "setup" then return common.setup("Client") end
+if mode == "setup" then
+    print("Run minetaxi-host serve to make this station discoverable.")
+    return
+end
 
 if mode == "home" then
     local point = assert(common.point(x, y, z), "Usage: minetaxi-host home <x> <y> <z>")
@@ -60,6 +63,15 @@ local function stocked()
     return false
 end
 
+local function stationDimension()
+    local dimension = environment.getDimension()
+    if type(dimension) ~= "string" then return nil end
+    if not dimension:find(":", 1, true) and environment.getDimensionProvider then
+        dimension = environment.getDimensionProvider()
+    end
+    return dimension
+end
+
 local function sameDimension(username)
     local ok, position
     if player.getPlayer then
@@ -70,12 +82,9 @@ local function sameDimension(username)
     if not ok or type(position) ~= "table" then
         return nil, "The Player Detector cannot locate " .. username .. "."
     end
-    local dimension = environment.getDimension()
-    if type(dimension) ~= "string" then
+    local dimension = stationDimension()
+    if not dimension then
         return nil, "The Environment Detector could not read the station dimension."
-    end
-    if not dimension:find(":", 1, true) and environment.getDimensionProvider then
-        dimension = environment.getDimensionProvider()
     end
     if type(position.dimension) ~= "string" then
         return nil, "The Player Detector could not verify " .. username .. "'s dimension."
@@ -250,17 +259,16 @@ if mode == "recover" then
     return recovery()
 end
 
-local function stationStatus()
+local function stationProblem()
     if _G.mineTaxiInFlight then return "A trip is active." end
     if fs.exists(launchFlag) or fs.exists(flightFile) or drone.isConnectedToDrone() then
         return "Station needs attention. Check the previous drone at the interface."
     end
     if not stocked() then return "The dispenser is waiting for a drone." end
-    return "Station ready. Drone loaded."
 end
 
 if mode == "check" then
-    print(stationStatus())
+    print(stationProblem() or "Station ready. Drone loaded.")
     return
 end
 if mode == "reset" then
@@ -275,10 +283,11 @@ if mode ~= "serve" then
     return
 end
 assert(not _G.mineTaxiRunning, "The MineTaxi host is already running.")
-local config = common.credentials()
-local username = config.username
 common.openModem("back")
-local channel = common.channel(config.peer)
+local stationID = os.getComputerID()
+local started = os.epoch("utc")
+local channels = {}
+local rideActions = {pickup = true, ["to-me"] = true, ["to-them"] = true}
 local job
 
 local function destinationFor(request)
@@ -357,67 +366,79 @@ local function dispatch(request, update)
     end
 end
 
+local function planRide(action, request)
+    if not common.validUsername(request.player) then
+        return nil, "Enter a valid Minecraft username."
+    end
+
+    local trip = {rider = request.player}
+    if action == "to-me" then
+        trip.destinationPlayer = request.username
+    elseif action == "to-them" then
+        trip.rider, trip.destinationPlayer = request.username, request.player
+    else
+        local point = request.destination
+        trip.destination = type(point) == "table" and common.point(point.x, point.y, point.z)
+        if not trip.destination then return nil, "Enter valid block coordinates." end
+    end
+    if trip.destinationPlayer and request.player:lower() == request.username:lower() then
+        return nil, "Select another player for this shortcut."
+    end
+    local position, reason = sameDimension(trip.rider)
+    if not position then return nil, reason end
+    local destination, destinationError = destinationFor(trip)
+    if not destination then return nil, destinationError end
+
+    local problem = stationProblem()
+    if problem then return nil, problem, true end
+    return trip, nil, true
+end
+
+local function sendRoster(channel, id)
+    local names = {}
+    for _, name in pairs(player.getOnlinePlayers()) do
+        if type(name) == "string" and name ~= "" then names[#names + 1] = name end
+    end
+    table.sort(names, function(a, b) return a:lower() < b:lower() end)
+    local pageSize = 64
+    local pages = math.max(1, math.ceil(#names / pageSize))
+    for page = 1, pages do
+        local first = (page - 1) * pageSize + 1
+        local last = math.min(#names, first + pageSize - 1)
+        local players = {table.unpack(names, first, last)}
+        channel.send({players = players, page = page, pages = pages, done = page == pages}, id)
+    end
+end
+
 local function receiveRequests()
     while true do
         local sender, packet = rednet.receive(common.protocol)
-        local request, id = channel.receive(sender, packet)
-        if request and common.validUsername(request.username)
-            and request.username:lower() == username:lower() then
-            if request.action == "status" then
-                channel.send({message = stationStatus(), done = true}, id)
-            elseif request.action == "players" then
-                local names = {}
-                for _, name in pairs(player.getOnlinePlayers()) do
-                    if type(name) == "string" and name ~= "" then
-                        names[#names + 1] = name
+        if common.validPeer(sender) and type(packet) == "table" then
+            local channel = channels[sender] or common.channel(sender, started)
+            local request, id = channel.receive(sender, packet)
+            if request and common.validUsername(request.username) then
+                channels[sender] = channel
+                local action = request.action
+                if action == "status" then
+                    channel.send({message = stationProblem() or "Station ready. Drone loaded.",
+                        dimension = stationDimension(), done = true}, id)
+                elseif action == "players" then
+                    sendRoster(channel, id)
+                elseif action == "route" and rideActions[request.ride] then
+                    local trip, reason, inDimension = planRide(request.ride, request)
+                    channel.send({ready = trip ~= nil, inDimension = inDimension,
+                        dimension = stationDimension(), message = reason, done = true}, id)
+                elseif rideActions[action] then
+                    local trip, reason = planRide(action, request)
+                    if reason then
+                        channel.send({message = reason, done = true}, id)
+                    else
+                        _G.mineTaxiInFlight = true
+                        trip.id, trip.channel = id, channel
+                        job = trip
+                        channel.send({message = "Pickup accepted for " .. trip.rider .. "."}, id)
+                        os.queueEvent("minetaxi_job")
                     end
-                end
-                table.sort(names, function(a, b) return a:lower() < b:lower() end)
-                local pageSize = 64
-                local pages = math.max(1, math.ceil(#names / pageSize))
-                for page = 1, pages do
-                    local first = (page - 1) * pageSize + 1
-                    local last = math.min(#names, first + pageSize - 1)
-                    local players = {table.unpack(names, first, last)}
-                    channel.send({players = players, page = page, pages = pages, done = page == pages}, id)
-                end
-            elseif request.action == "pickup" or request.action == "to-me" or request.action == "to-them" then
-                local trip = {id = id, rider = request.player}
-                if request.action == "to-me" then
-                    trip.destinationPlayer = username
-                elseif request.action == "to-them" then
-                    trip.rider, trip.destinationPlayer = username, request.player
-                else
-                    local point = request.destination
-                    trip.destination = type(point) == "table" and common.point(point.x, point.y, point.z)
-                end
-                local reason
-                if not common.validUsername(request.player) then
-                    reason = "Enter a valid Minecraft username."
-                elseif trip.destinationPlayer and request.player:lower() == username:lower() then
-                    reason = "Select another player for this shortcut."
-                elseif _G.mineTaxiInFlight then
-                    reason = "A drone trip is already in progress."
-                elseif fs.exists(launchFlag) or fs.exists(flightFile) or drone.isConnectedToDrone() then
-                    reason = "Check the previous drone at the station first."
-                elseif not stocked() then
-                    reason = "The dispenser is waiting for a drone."
-                else
-                    local position, playerError = sameDimension(trip.rider)
-                    local destination, destinationError = destinationFor(trip)
-                    if not position then
-                        reason = playerError
-                    elseif not destination then
-                        reason = destinationError or "Enter valid block coordinates."
-                    end
-                end
-                if reason then
-                    channel.send({message = reason, done = true}, id)
-                else
-                    _G.mineTaxiInFlight = true
-                    job = trip
-                    channel.send({message = "Pickup accepted for " .. trip.rider .. "."}, id)
-                    os.queueEvent("minetaxi_job")
                 end
             end
         end
@@ -430,7 +451,7 @@ local function flyJobs()
         if job then
             local function update(message, done)
                 print(message)
-                pcall(channel.send, {message = message, done = done}, job.id)
+                pcall(job.channel.send, {message = message, done = done}, job.id)
             end
             local ok, reason = pcall(dispatch, job, update)
             redstone.setOutput("top", false)
@@ -447,8 +468,14 @@ local function flyJobs()
 end
 
 _G.mineTaxiRunning = true
-print("MineTaxi listening on the back modem.")
-local ok, reason = pcall(parallel.waitForAny, receiveRequests, flyJobs)
+local hosted = false
+local ok, reason = pcall(function()
+    rednet.host(common.protocol, "minetaxi-" .. stationID)
+    hosted = true
+    print("MineTaxi listening on the back modem.")
+    parallel.waitForAny(receiveRequests, flyJobs)
+end)
+if hosted then rednet.unhost(common.protocol) end
 redstone.setOutput("top", false)
 _G.mineTaxiRunning = nil
 _G.mineTaxiInFlight = nil
@@ -483,21 +510,20 @@ function common.validUsername(name)
     return type(name) == "string" and #name <= 16 and name:match("^[A-Za-z0-9_]+$") ~= nil
 end
 
-local function validPeer(id)
+function common.validPeer(id)
     return type(id) == "number" and id >= 0 and id <= 2147483647
         and id % 1 == 0 and id ~= os.getComputerID()
 end
 
 function common.credentials()
     local config = common.read("credentials.json")
-    if type(config) == "table" and common.validUsername(config.username)
-        and validPeer(config.peer) then
+    if type(config) == "table" and common.validUsername(config.username) then
         return config
     end
     error("MineTaxi needs setup. Run this program with the setup argument.", 0)
 end
 
-function common.setup(peerRole)
+function common.setup()
     if fs.exists(common.path .. "credentials.json") then
         common.credentials()
         print("MineTaxi is already configured.")
@@ -506,10 +532,7 @@ function common.setup(peerRole)
     write("Minecraft username: ")
     local username = read()
     assert(common.validUsername(username), "Enter a valid Minecraft username.")
-    write(peerRole .. " computer ID: ")
-    local peer = tonumber(read())
-    assert(validPeer(peer), "Enter the other computer's ID. Run id on that computer to find it.")
-    common.create("credentials.json", {username = username, peer = peer})
+    common.create("credentials.json", {username = username})
     print("MineTaxi setup complete.")
 end
 
@@ -523,22 +546,24 @@ function common.point(x, y, z)
 end
 
 function common.openModem(side)
-    local modem
     if side then
-        modem = peripheral.wrap(side)
-    else
-        modem = peripheral.find("modem", function(_, device) return device.isWireless() end)
+        local modem = peripheral.wrap(side)
+        assert(modem and modem.isWireless and modem.isWireless(), "Attach a wireless modem on the " .. side .. ".")
+        if not rednet.isOpen(side) then rednet.open(side) end
+        return
     end
-    assert(modem and modem.isWireless and modem.isWireless(),
-        "Attach a wireless modem" .. (side and (" on the " .. side) or "") .. ".")
-    local name = peripheral.getName(modem)
-    if not rednet.isOpen(name) then rednet.open(name) end
+    local modems = {peripheral.find("modem", function(_, device) return device.isWireless() end)}
+    assert(#modems > 0, "Attach a wireless modem.")
+    for _, modem in pairs(modems) do
+        local name = peripheral.getName(modem)
+        if not rednet.isOpen(name) then rednet.open(name) end
+    end
 end
 
-function common.channel(peer)
-    assert(validPeer(peer), "Invalid peer computer ID.")
+function common.channel(peer, started)
+    assert(common.validPeer(peer), "Invalid peer computer ID.")
     local window = 30000
-    local started = os.epoch("utc")
+    started = started or os.epoch("utc")
     local serial, seen = 0, {}
     local channel = {}
 
@@ -641,6 +666,25 @@ local function writeFile(path, contents)
     file.close()
 end
 
+local function checkExisting(path)
+    local message = "This installer cannot replace an encrypted MineTaxi installation."
+    for _, name in ipairs({"key.json", "ccCrypt.lua", "chacha.lua", "sha256.lua"}) do
+        assert(not fs.exists(path .. "/" .. name), message)
+    end
+    local configPath = path .. "/credentials.json"
+    if fs.exists(configPath) then
+        local file = assert(fs.open(configPath, "r"))
+        local contents = file.readAll()
+        file.close()
+        local config = textutils.unserialiseJSON(contents)
+        assert(type(config) == "table", "Invalid MineTaxi credentials.json.")
+        assert(config.key == nil, message)
+    end
+end
+
+checkExisting("/drone-pickup")
+checkExisting(root)
+checkExisting(backup)
 if fs.exists(backup) and not fs.exists(root) then
     fs.move(backup, root)
 end
@@ -668,22 +712,6 @@ local ok, reason = pcall(function()
     for name, contents in pairs(files) do
         writeFile(stage .. "/" .. name, contents)
     end
-    for _, name in ipairs({"ccCrypt.lua", "chacha.lua", "sha256.lua"}) do
-        local path = stage .. "/" .. name
-        if fs.exists(path) then fs.delete(path) end
-    end
-    local configPath = stage .. "/credentials.json"
-    if fs.exists(configPath) then
-        local file = assert(fs.open(configPath, "r"))
-        local contents = file.readAll()
-        file.close()
-        local config = textutils.unserialiseJSON(contents)
-        assert(type(config) == "table", "Invalid MineTaxi credentials.json.")
-        if config.key ~= nil then
-            config.key = nil
-            writeFile(configPath, textutils.serialiseJSON(config))
-        end
-    end
     if oldInstall then fs.move(root, backup) end
     fs.move(stage, root)
 end)
@@ -700,7 +728,7 @@ if autoStart then
     local entry = ('shell.setAlias(%q, %q)\n'):format(command, program)
     if role == "host" then
         entry = entry .. [[
-if fs.exists("/minetaxi/credentials.json") and not _G.mineTaxiRunning then
+if not _G.mineTaxiRunning then
     if shell.openTab then
         shell.openTab("/minetaxi/host.lua", "serve")
     else
@@ -715,8 +743,8 @@ else
 end
 
 shell.setAlias(command, program)
-if not fs.exists(root .. "/credentials.json") and not shell.execute(program, "setup") then
-    print("Resume pairing with " .. command .. " setup.")
+if role == "client" and not fs.exists(root .. "/credentials.json") and not shell.execute(program, "setup") then
+    print("Resume setup with minetaxi setup.")
     return
 end
 if role == "host" and autoStart then shell.execute(startup) end

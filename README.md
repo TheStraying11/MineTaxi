@@ -1,28 +1,26 @@
 # MineTaxi
 
-MineTaxi dispatches PneumaticCraft drones to pick up Minecraft players and carry them to a destination. The scrollable dropdown receives the full online list reported by the station's Player Detector over Rednet.
+MineTaxi dispatches PneumaticCraft drones to pick up Minecraft players and carry them to a destination. The scrollable dropdown combines the online player lists reported by the reachable stations over Rednet.
 
 ## Install
 
 MineTaxi uses CC:Tweaked, Advanced Peripherals, and PneumaticCraft: Repressurized. Enable the CC:Tweaked HTTP API for installation. Use an Advanced Computer or Advanced Pocket Computer for the clickable client.
 
-Run `id` on both computers and keep their IDs handy.
-
-On the station computer, run the [host installer](install-host.lua).
+On each station computer, run the [host installer](install-host.lua).
 
 ```sh
 wget run https://raw.githubusercontent.com/TheStraying11/MineTaxi/main/install-host.lua
 ```
 
-On the other computer, run the [client installer](install-client.lua).
+On each client computer, run the [client installer](install-client.lua).
 
 ```sh
 wget run https://raw.githubusercontent.com/TheStraying11/MineTaxi/main/install-client.lua
 ```
 
-On each computer, enter the other computer's ID, the same Minecraft username, and the same shared password. Setup derives a key with PBKDF2-HMAC-SHA-256 using that username in lowercase as the salt. The key stays on the paired computers. MineTaxi uses ccCrypt and authenticates messages between the pair.
+Enter your Minecraft username on the client to set the account used by the teleport shortcuts. Clients automatically discover reachable MineTaxi stations. Use Ender Modems on the client and hosts for discovery across dimensions. Each ride goes to one available station in the rider's dimension.
 
-The installers create their own entries in `/startup`. The host opens a listener tab on computers with multishell. On a standard computer, run `minetaxi-host serve`. Run `minetaxi status` on the client to check the connection. When replacing an existing station program, stop that program before starting MineTaxi so one listener controls the dispenser.
+The installers create their own entries in `/startup`. The host opens a listener tab on computers with multishell. On a standard computer, run `minetaxi-host serve`. Run `minetaxi status` on the client to list the stations it can reach. When replacing an existing station program, stop that program before starting MineTaxi so one listener controls the dispenser. The installers accept fresh installs and updates to existing multi-host installs.
 
 ## Drone station
 
@@ -151,6 +149,6 @@ If a drone stays connected after an interrupted trip, `minetaxi-host recover` tr
 
 ## License
 
-MineTaxi is available under the [MIT License](LICENSE). The installers bundle Anavrins' [SHA-256](https://pastebin.com/6UV4qfNF) and [ChaCha20](https://pastebin.com/GPzf9JSa) modules with their [MIT notice](vendor/LICENSE). They fetch pinned versions of [ccCrypt](https://github.com/TheStraying11/ccCrypt), [Obsi](https://github.com/simadude/obsi2), and [simpleConcepts](https://github.com/TheStraying11/simpleConcepts) as needed.
+MineTaxi is available under the [MIT License](LICENSE). The client installer fetches pinned versions of [Obsi](https://github.com/simadude/obsi2) and [simpleConcepts](https://github.com/TheStraying11/simpleConcepts).
 
 After editing `src/`, run `python3 scripts/build_installers.py` to regenerate the two installer files.

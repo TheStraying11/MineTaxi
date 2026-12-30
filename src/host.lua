@@ -5,7 +5,10 @@ local droneName = "MineTaxi"
 local launchFlag = common.path .. "launch.pending"
 local flightFile = common.path .. "flight.json"
 local mode, x, y, z = ...
-if mode == "setup" then return common.setup() end
+if mode == "setup" then
+    print("Run minetaxi-host serve to make this station discoverable.")
+    return
+end
 
 if mode == "home" then
     local point = assert(common.point(x, y, z), "Usage: minetaxi-host home <x> <y> <z>")

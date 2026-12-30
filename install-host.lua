@@ -141,7 +141,7 @@ local function filterPlayer(username)
     drone.addBlacklistText("!@player")
 end
 
-local function act(action, point, radius, timeout, reached)
+local function act(action, point, radius, timeout)
     assert(drone.isConnectedToDrone(), "The drone disconnected.")
     drone.clearArea()
     if radius then
@@ -154,7 +154,6 @@ local function act(action, point, radius, timeout, reached)
     sleep(0.2)
     local done = waitFor(timeout, function()
         assert(drone.isConnectedToDrone(), "The drone disconnected.")
-        if reached then return reached() end
         return drone.isActionDone()
     end)
     if not done then drone.abortAction() end
@@ -166,25 +165,69 @@ local function near(a, b, horizontal, vertical)
         and math.abs(a.z - b.z) <= horizontal and math.abs(a.y - b.y) <= vertical
 end
 
+local airPerTeleport = 10000
+
+local function droneVolume()
+    local ok, upgrades = pcall(drone.getUpgrades, "volume")
+    if ok and type(upgrades) == "number" and upgrades > 0 then
+        return math.floor(24000 * math.sqrt(upgrades))
+    end
+    return 12000
+end
+
 local function requireAirFor(jumps)
     if jumps == 0 then return end
-    -- PneumaticCraft deducts 10,000 mL per teleport.
-    local ok, upgrades = pcall(drone.getUpgrades, "volume")
-    local volume = 12000
-    if ok and type(upgrades) == "number" and upgrades > 0 then volume = math.floor(volume * 2 * math.sqrt(upgrades)) end
-    local air = drone.getDronePressure() * volume
-    assert(air >= jumps * 10000, "Insufficient air for the planned teleports. Recharge the drone.")
+    assert(drone.getDronePressure() * droneVolume() >= jumps * airPerTeleport,
+        "Insufficient air for the planned teleports. Recharge the drone.")
 end
 
 local function teleportTo(point, stage, home)
-    local function arrived()
-        return near(droneBlock(), point, 0, 0)
-    end
-    if arrived() then return end
+    local origin = assert(droneBlock(), "Could not read the drone position.")
+    if near(origin, point, 0, 0) then return end
     local returnJump = home and not near(point, home, 0, 0)
     requireAirFor(returnJump and 2 or 1)
-    assert(act("teleport", point, nil, 20, arrived),
-        "The drone could not teleport to " .. stage .. ". Check that the target block is clear and loaded.")
+    local volume = droneVolume()
+    local startingAir = drone.getDronePressure() * volume
+
+    drone.abortAction()
+    drone.clearArea()
+    drone.addArea(point.x, point.y, point.z)
+    drone.setAction("teleport")
+
+    local arrived, failure, attemptSeen
+    waitFor(20, function()
+        assert(drone.isConnectedToDrone(), "The drone disconnected during teleport.")
+        -- The native widget can spend air even when a blocked jump fails.
+        local attempted = startingAir - drone.getDronePressure() * volume >= airPerTeleport / 2
+        local position = droneBlock()
+        if not position then return false end
+        local atTarget = near(position, point, 0, 0)
+        if atTarget and attempted then
+            arrived = true
+            return true
+        end
+        if attempted and attemptSeen then
+            failure = "The drone's jump to " .. stage .. " was blocked. Check the target block and chunk."
+            return true
+        end
+        attemptSeen = attempted
+        if not atTarget and not near(position, origin, 2, 2) then
+            failure = "The drone moved away without teleporting to " .. stage .. "."
+            return true
+        end
+        return false
+    end)
+    if not arrived then
+        drone.abortAction()
+        error(failure or ("The drone could not confirm its teleport to " .. stage .. "."), 0)
+    end
+end
+
+local function exportPassenger(destination)
+    drone.clearWhitelistText()
+    drone.clearBlacklistText()
+    assert(act("entity_export", destination, nil, 12),
+        "Passenger export timed out. The drone is waiting at the drop-off.")
 end
 
 local function clearFlight()
@@ -195,10 +238,7 @@ end
 local function returnHome(home, rider)
     drone.abortAction()
     teleportTo(home, "the station")
-    if rider then
-        filterPlayer(rider)
-        assert(act("entity_export", home, nil, 12), "The drone could not release its passenger.")
-    end
+    if rider then exportPassenger(home) end
     drone.setAction("suicide")
     assert(waitFor(8, function() return not drone.isConnectedToDrone() end),
         "The drone did not terminate at the station.")
@@ -276,7 +316,7 @@ local function dispatch(request, update)
     common.create("flight.json", {home = home, rider = rider})
     update("Drone launched for " .. rider .. ".")
     local held = false
-    local delivered, failure = pcall(function()
+    local arrived, result = pcall(function()
         filterPlayer(rider)
         for attempt = 1, 2 do
             local position = assert(sameDimension(rider))
@@ -304,13 +344,17 @@ local function dispatch(request, update)
         assert(waitFor(3, function()
             return near(sameDimension(rider), droneBlock(), 2, 3)
         end), "The rider did not reach the destination.")
-        assert(act("entity_export", destination, nil, 12), "The drone could not release you.")
-        held = false
+        return destination
     end)
-    update(delivered and "Drop-off reached. Teleporting the drone back to the station."
-        or "Trip interrupted. Attempting to teleport the drone back to the station.")
-    returnHome(home, held and rider or nil)
-    if not delivered then error(failure, 0) end
+    if arrived then
+        exportPassenger(result)
+        update("Passenger exported at the destination. Teleporting back to the station.")
+        returnHome(home)
+    else
+        update("Trip interrupted. Attempting to teleport the drone back to the station.")
+        returnHome(home, held and rider or nil)
+        error(result, 0)
+    end
 end
 
 local function receiveRequests()
@@ -324,13 +368,19 @@ local function receiveRequests()
             elseif request.action == "players" then
                 local names = {}
                 for _, name in pairs(player.getOnlinePlayers()) do
-                    if common.validUsername(name) and sameDimension(name) then
+                    if type(name) == "string" and name ~= "" then
                         names[#names + 1] = name
-                        if #names == 64 then break end
                     end
                 end
                 table.sort(names, function(a, b) return a:lower() < b:lower() end)
-                channel.send({players = names, done = true}, id)
+                local pageSize = 64
+                local pages = math.max(1, math.ceil(#names / pageSize))
+                for page = 1, pages do
+                    local first = (page - 1) * pageSize + 1
+                    local last = math.min(#names, first + pageSize - 1)
+                    local players = {table.unpack(names, first, last)}
+                    channel.send({players = players, page = page, pages = pages, done = page == pages}, id)
+                end
             elseif request.action == "pickup" or request.action == "to-me" or request.action == "to-them" then
                 local trip = {id = id, rider = request.player}
                 if request.action == "to-me" then

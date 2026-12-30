@@ -1,6 +1,6 @@
 # MineTaxi
 
-MineTaxi dispatches PneumaticCraft drones to pick up Minecraft players and carry them to a destination. The client lists players in the station's dimension in a scrollable dropdown.
+MineTaxi dispatches PneumaticCraft drones to pick up Minecraft players and carry them to a destination. The scrollable dropdown receives the full online list reported by the station's Player Detector over Rednet.
 
 ## Install
 
@@ -145,7 +145,7 @@ Run `minetaxi`, then open the player dropdown and select a player.
 | **Teleport to me** | Selected player | The account used during setup |
 | **Teleport to them** | The account used during setup | Selected player |
 
-MineTaxi verifies the relevant dimensions before dispensing. Every ride uses PneumaticCraft's teleport action for pickup, drop-off, and the return to station. The drone uses local movement to mount the rider. Each jump costs 10,000 mL of compressed air, so budget up to 30,000 mL for a trip with three jumps. Keep target blocks clear and their chunks loaded. MineTaxi reports a failed jump and attempts to teleport the drone home.
+For a roster across dimensions, Advanced Peripherals requires multidimensional player detection and an unlimited detector range. MineTaxi checks the relevant players' dimensions before dispensing. Every ride uses PneumaticCraft's teleport action for pickup, drop-off, and the return to station. The drone uses local movement to mount the rider. Each jump costs 10,000 mL of compressed air, so budget up to 30,000 mL for a trip with three jumps. Keep target blocks clear and their chunks loaded. MineTaxi verifies arrival before running the drone's passenger export. The drone waits for export to finish before returning. If a jump fails, MineTaxi reports it and attempts to teleport the drone home.
 
 If a drone stays connected after an interrupted trip, `minetaxi-host recover` tries to return it. After you recover a disconnected drone manually, use `minetaxi-host reset confirmed` to clear the station for another launch.
 

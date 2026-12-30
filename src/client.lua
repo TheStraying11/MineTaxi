@@ -29,10 +29,12 @@ local function selectTrip()
     local coords = ""
     local notice = "Loading players..."
     local directoryRequest, directoryTimer
+    local rosterPages, expectedPages, receivedPages
 
     local function refresh()
         if directoryTimer then os.cancelTimer(directoryTimer) end
         notice = "Loading players..."
+        rosterPages, expectedPages, receivedPages = {}, nil, 0
         directoryRequest = send("players")
         directoryTimer = os.startTimer(10)
     end
@@ -129,11 +131,24 @@ local function selectTrip()
         if kind == "rednet_message" and event[4] == common.protocol and directoryRequest then
             local reply = channel.receive(event[2], event[3], directoryRequest)
             if reply and type(reply.players) == "table" then
-                options = reply.players
-                if dropdown then dropdown:setOptions(options) end
-                os.cancelTimer(directoryTimer)
-                directoryRequest, directoryTimer = nil, nil
-                notice = #options == 0 and "No players in station dimension." or ""
+                local page, pages = reply.page or 1, reply.pages or 1
+                if type(page) ~= "number" or type(pages) ~= "number"
+                    or page % 1 ~= 0 or pages % 1 ~= 0 or page < 1 or page > pages
+                    or (expectedPages and expectedPages ~= pages) or rosterPages[page] then return end
+                expectedPages = pages
+                rosterPages[page] = reply.players
+                receivedPages = receivedPages + 1
+                if receivedPages == expectedPages then
+                    options = {}
+                    for index = 1, expectedPages do
+                        local entries = rosterPages[index]
+                        for offset = 1, #entries do options[#options + 1] = entries[offset] end
+                    end
+                    if dropdown then dropdown:setOptions(options) end
+                    os.cancelTimer(directoryTimer)
+                    directoryRequest, directoryTimer = nil, nil
+                    notice = #options == 0 and "No online players reported." or ""
+                end
             end
         elseif kind == "timer" and event[2] == directoryTimer then
             directoryRequest, directoryTimer = nil, nil

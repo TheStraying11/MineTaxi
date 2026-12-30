@@ -52,6 +52,7 @@ local files = {
     ["host.lua"] = [=[
 unpack = unpack or table.unpack
 local common = require("common")
+local droneName = "MineTaxi"
 
 local launchFlag = common.path .. "launch.pending"
 local flightFile = common.path .. "flight.json"
@@ -314,9 +315,15 @@ local function dispatch(request, update)
 
     local home = common.read("home.json") or assert(droneBlock(), "Cannot read the launch position.")
     common.create("flight.json", {home = home, rider = rider})
-    update("Drone launched for " .. rider .. ".")
     local held = false
     local arrived, result = pcall(function()
+        if drone.getDroneName() ~= droneName then
+            drone.setRenameString(droneName)
+            drone.setAction("rename")
+            assert(waitFor(5, function() return drone.getDroneName() == droneName end),
+                "The Drone Interface could not set the MineTaxi nametag.")
+        end
+        update(droneName .. " launched for " .. rider .. ".")
         filterPlayer(rider)
         for attempt = 1, 2 do
             local position = assert(sameDimension(rider))

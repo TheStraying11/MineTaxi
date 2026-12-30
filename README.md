@@ -133,7 +133,7 @@ In the PneumaticCraft Programmer, open the import menu and paste the JSON below 
 }
 ```
 
-After drop-off, the host returns the drone to its recorded launch block and turns it back into an item. Place an Absorption Hopper in range and route the item back to the dispenser. Run `minetaxi-host home X Y Z` to set a different return block. For repeated trips, route the drone through a charger as needed.
+The host gives each drone the **MineTaxi** nametag as it connects. After drop-off, the host returns the drone to its recorded launch block and turns it back into an item. Place an Absorption Hopper in range and route the item back to the dispenser. Run `minetaxi-host home X Y Z` to set a different return block. For repeated trips, route the drone through a charger as needed.
 
 ## Request a ride
 

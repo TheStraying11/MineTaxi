@@ -114,6 +114,13 @@ local function near(a, b, horizontal, vertical)
         and math.abs(a.z - b.z) <= horizontal and math.abs(a.y - b.y) <= vertical
 end
 
+local flightLimitSquared = 30 * 30
+
+local function needsTeleport(from, to)
+    local dx, dy, dz = to.x - from.x, to.y - from.y, to.z - from.z
+    return dx * dx + dy * dy + dz * dz >= flightLimitSquared
+end
+
 local airPerTeleport = 10000
 
 local function droneVolume()
@@ -130,11 +137,19 @@ local function requireAirFor(jumps)
         "Insufficient air for the planned teleports. Recharge the drone.")
 end
 
-local function teleportTo(point, stage, home)
+local function travelTo(point, stage, home)
     local origin = assert(droneBlock(), "Could not read the drone position.")
     if near(origin, point, 0, 0) then return end
-    local returnJump = home and not near(point, home, 0, 0)
-    requireAirFor(returnJump and 2 or 1)
+
+    local teleport = needsTeleport(origin, point)
+    local returnJumps = home and needsTeleport(point, home) and 1 or 0
+    requireAirFor((teleport and 1 or 0) + returnJumps)
+    if not teleport then
+        assert(act("goto", point, nil, 90) and near(droneBlock(), point, 0, 0),
+            "The drone could not fly to " .. stage .. ".")
+        return
+    end
+
     local volume = droneVolume()
     local startingAir = drone.getDronePressure() * volume
 
@@ -186,7 +201,7 @@ end
 
 local function returnHome(home, rider)
     drone.abortAction()
-    teleportTo(home, "the station")
+    travelTo(home, "the station")
     if rider then exportPassenger(home) end
     drone.setAction("suicide")
     assert(waitFor(8, function() return not drone.isConnectedToDrone() end),
@@ -275,15 +290,17 @@ local function dispatch(request, update)
         filterPlayer(rider)
         for attempt = 1, 2 do
             local position = assert(sameDimension(rider))
-            if not near(position, droneBlock(), 1, 2) then
-                update("Teleporting to " .. rider .. "'s pickup point.")
-                teleportTo(playerBlock(position, 1), "the pickup point", home)
+            local pickupPosition = droneBlock()
+            if not near(position, pickupPosition, 1, 2) then
+                update("Heading to " .. rider .. "'s pickup point.")
+                travelTo(playerBlock(position, 1), "the pickup point", home)
                 position = assert(sameDimension(rider))
+                pickupPosition = droneBlock()
             end
-            if near(position, droneBlock(), 2, 3) then
+            if near(position, pickupPosition, 2, 3) then
                 local dropOff = assert(destinationFor(request))
-                local dropOffJumps = near(droneBlock(), dropOff, 0, 0) and 0 or 1
-                local homeJumps = near(dropOff, home, 0, 0) and 0 or 1
+                local dropOffJumps = needsTeleport(pickupPosition, dropOff) and 1 or 0
+                local homeJumps = needsTeleport(dropOff, home) and 1 or 0
                 requireAirFor(dropOffJumps + homeJumps)
                 local point = playerBlock(position, 0)
                 if act("entity_import", point, 2, 35) and near(assert(sameDimension(rider)), droneBlock(), 2, 3) then
@@ -294,8 +311,8 @@ local function dispatch(request, update)
         end
         assert(held, "The drone could not pick you up. Stay in its pickup area.")
         local destination = assert(destinationFor(request))
-        update("Rider picked up. Teleporting to the destination.")
-        teleportTo(destination, "the destination", home)
+        update("Rider picked up. Heading to the destination.")
+        travelTo(destination, "the destination", home)
         assert(waitFor(3, function()
             return near(sameDimension(rider), droneBlock(), 2, 3)
         end), "The rider did not reach the destination.")
@@ -303,10 +320,10 @@ local function dispatch(request, update)
     end)
     if arrived then
         exportPassenger(result)
-        update("Passenger exported at the destination. Teleporting back to the station.")
+        update("Passenger exported at the destination. Returning to the station.")
         returnHome(home)
     else
-        update("Trip interrupted. Attempting to teleport the drone back to the station.")
+        update("Trip interrupted. Attempting to return the drone to the station.")
         returnHome(home, held and rider or nil)
         error(result, 0)
     end
